@@ -30,6 +30,8 @@ class SystemSpec:
     unescape_template_newlines: bool = False  # repo's chat template has literal "\\n" (mlx_vlm only)
     image_pad_frac: Optional[float] = None    # border added around each image, x its height (mlx_vlm only)
     cleanup: Optional[str] = None  # extra scoring clean-up, a key of textmetrics.PREDICTION_CLEANERS
+    tesseract_psm: int = 8         # page segmentation mode (tesseract only): 8 = single word
+    decoder: Optional[str] = None  # crnn only: "greedy" | "lexicon" | "lexicon_lm" (see crnn.py)
     notes: str = ""
 
 
@@ -103,6 +105,15 @@ SYMBOL_GAME_PROMPT = (
     "only the sequence."
 )
 
+# --- Visual-legibility control (extract_glyphs.py) ---
+# Single isolated glyphs instead of words. Systems using GENERIC_OCR_PROMPT get
+# this letter-level counterpart; systems with a fixed model-specific prompt
+# (DeepSeek-OCR's "Free OCR.", LightOnOCR's empty prompt) keep it.
+LETTER_PROMPT = (
+    "Transcribe the single handwritten letter in this image exactly as "
+    "written. Respond with only that letter and nothing else."
+)
+
 PROMPT_VARIANTS = {
     "diplomatic": DIPLOMATIC_TRANSCRIPTION_PROMPT,
     "symbol_game": SYMBOL_GAME_PROMPT,
@@ -131,6 +142,37 @@ SYSTEMS: list[SystemSpec] = [
               "runs on a whole-crop bbox (no baseline segmentation), which "
               "the model itself warns degrades accuracy -- a documented "
               "limitation, not a bug.",
+    ),
+    # --- CRNN-CTC trained on IAM (crnn.py): one network, three decoders ---
+    SystemSpec(
+        name="crnn_greedy",
+        display_name="CRNN-CTC (greedy)",
+        kind="traditional",
+        backend="crnn",
+        model_ref="results/crnn/crnn.pt",
+        decoder="greedy",
+        notes="Trained by `python crnn.py train` on the IAM train split with all "
+              "benchmark forms removed. Best-path decoding, no lexicon.",
+    ),
+    SystemSpec(
+        name="crnn_lexicon",
+        display_name="CRNN-CTC (lexicon)",
+        kind="traditional",
+        backend="crnn",
+        model_ref="results/crnn/crnn.pt",
+        decoder="lexicon",
+        notes="Same network; output constrained to the most likely dictionary "
+              "word (nltk words + training vocabulary).",
+    ),
+    SystemSpec(
+        name="crnn_lexicon_lm",
+        display_name="CRNN-CTC (lexicon + unigram LM)",
+        kind="traditional",
+        backend="crnn",
+        model_ref="results/crnn/crnn.pt",
+        decoder="lexicon_lm",
+        notes="Same network; dictionary word maximising CTC log-likelihood plus "
+              "a unigram log-prior from the training transcriptions.",
     ),
     # --- VLMs ---
     SystemSpec(

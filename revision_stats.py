@@ -22,6 +22,10 @@ Writes results/revision/:
                              corrupted image (partial control for splicing artefacts)
   lexical_chance_baseline.csv
                              do misreads of the spliced glyph land on real words above chance?
+  identity_control.csv       splicing-artefact control (needs generate_controls.py and
+                             evaluate.py --conditions identity,self, see run_controls.sh)
+  legibility_control.csv     visual-legibility control (needs run_glyphs.sh): can the system
+                             read the inserted glyph alone, and repair rates given that it can
   prompt_clean_cost.csv      effect of each prompt on clean-image CER / accuracy
   figures/*.pdf|png
 """
@@ -417,6 +421,139 @@ def lexical_chance(preds) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+CONTROL_DIR = Path("results/predictions_controls")
+CONTROL_META = Path("dataset/controls/metadata.csv")
+
+
+def _untouched_error(pred: str, word: str, idx: int) -> float:
+    """1 if a same-length output errs at a letter the splice did not touch, 0 if not,
+    NaN when the lengths differ (positions cannot be aligned)."""
+    if len(pred) != len(word):
+        return np.nan
+    return float(any(pred[j] != word[j] for j in range(len(word)) if j != idx))
+
+
+def _spliced_letter_ok(pred: str, target: str, idx: int) -> float:
+    if len(pred) != len(target):
+        return np.nan
+    return float(pred[idx] == target[idx])
+
+
+def identity_control(preds: pd.DataFrame) -> pd.DataFrame:
+    """Splicing-artefact control (generate_controls.py): clean vs. self splice vs.
+    identity splice vs. corrupted image, on the items that have an identity splice."""
+    if not CONTROL_DIR.exists() or not CONTROL_META.exists():
+        print("no control predictions -- skipping identity_control.csv", file=sys.stderr)
+        return pd.DataFrame()
+    from textmetrics import normalize_prediction
+    cmeta = pd.read_csv(CONTROL_META, dtype={"id": str}, keep_default_na=False)
+    ids_identity = set(cmeta.loc[cmeta.identity_image != "", "id"])
+    words = load_english_wordset()
+    rows = []
+    for path in sorted(CONTROL_DIR.glob("*.csv")):
+        system = path.stem
+        if system not in SYSTEMS_BY_NAME:
+            continue
+        c = pd.read_csv(path, dtype={"id": str}, keep_default_na=False)
+        if c.empty:
+            continue
+        c["pred_norm"] = [normalize_prediction(x, SYSTEMS_BY_NAME[system].cleanup) for x in c.prediction]
+        base = preds[(preds.system == system) & (preds.variant == DEFAULT)][
+            ["id", "condition", "pred_norm", "word", "error_word", "letter_index", "writer_id"]]
+        c = c.merge(base[base.condition == "clean"][["id", "word", "error_word", "letter_index", "writer_id"]],
+                    on="id", how="left")
+        allp = pd.concat([base, c[["id", "condition", "pred_norm", "word", "error_word",
+                                   "letter_index", "writer_id"]]], ignore_index=True)
+        allp = allp[allp.id.isin(ids_identity)]
+        w = allp.word.str.lower()
+        target = np.where(allp.condition == "error", allp.error_word.str.lower(), w)
+        allp["correct"] = allp.pred_norm.to_numpy() == target
+        allp["untouched_err"] = [_untouched_error(p, x, int(i)) for p, x, i in
+                                 zip(allp.pred_norm, w, allp.letter_index)]
+        allp["spliced_ok"] = [_spliced_letter_ok(p, t, int(i)) for p, t, i in
+                              zip(allp.pred_norm, target, allp.letter_index)]
+        allp["other_word"] = allp.pred_norm.isin(words) & ~allp.correct & (allp.pred_norm != w)
+        piv = {k: g.set_index("id").sort_index() for k, g in allp.groupby("condition")}
+        if not {"clean", "self", "identity", "error"} <= piv.keys():
+            continue
+        ids = sorted(set.intersection(*(set(piv[k].index) for k in ("clean", "self", "identity", "error"))))
+        r = {"system": system, "display_name": name(system), "n_items": len(ids)}
+        for cond in ("clean", "self", "identity", "error"):
+            d = piv[cond].loc[ids]
+            r[f"acc_{cond}"] = d.correct.mean()
+            r[f"untouched_err_{cond}"] = d.untouched_err.mean()
+            r[f"spliced_letter_ok_{cond}"] = d.spliced_ok.mean()
+            r[f"other_word_{cond}"] = d.other_word.mean()
+        # paired tests on the item level
+        for a_, b_ in (("clean", "self"), ("clean", "identity"), ("identity", "error")):
+            x = piv[a_].loc[ids].correct.to_numpy(bool)
+            y = piv[b_].loc[ids].correct.to_numpy(bool)
+            r[f"p_acc_{a_}_vs_{b_}"] = mcnemar_exact(x, y)[2]
+            ux = piv[a_].loc[ids].untouched_err
+            uy = piv[b_].loc[ids].untouched_err
+            m = ux.notna() & uy.notna()
+            r[f"p_untouched_{a_}_vs_{b_}"] = mcnemar_exact(ux[m].to_numpy(bool), uy[m].to_numpy(bool))[2]
+        # share of the clean -> corrupted accuracy drop already caused by an identity splice
+        total = r["acc_clean"] - r["acc_error"]
+        r["artefact_share_of_drop"] = (r["acc_clean"] - r["acc_identity"]) / total if total > 0 else np.nan
+        rows.append(r)
+    out = pd.DataFrame(rows)
+    for col in [c for c in out.columns if c.startswith("p_")]:
+        out[col + "_holm"] = holm(out[col])
+    return out
+
+
+GLYPH_DIR = Path("results/predictions_glyphs")
+
+
+def legibility_control(preds: pd.DataFrame) -> pd.DataFrame:
+    """Visual-legibility control (extract_glyphs.py): can the system read the inserted
+    glyph on its own, and does repair persist on items where it can?"""
+    if not GLYPH_DIR.exists():
+        print("no glyph predictions -- skipping legibility_control.csv", file=sys.stderr)
+        return pd.DataFrame()
+    from textmetrics import normalize_prediction
+    rows = []
+    for path in sorted(GLYPH_DIR.glob("*.csv")):
+        system = path.stem
+        if system not in SYSTEMS_BY_NAME:
+            continue
+        g = pd.read_csv(path, dtype={"id": str}, keep_default_na=False)
+        if g.empty:
+            continue
+        g["ok"] = [normalize_prediction(x, SYSTEMS_BY_NAME[system].cleanup) == str(t).lower()
+                   for x, t in zip(g.prediction, g.gt_text)]
+        leg = g.pivot_table(index="id", columns="condition", values="ok", aggfunc="first")
+        err = preds[(preds.system == system) & (preds.variant == DEFAULT) & (preds.condition == "error")]
+        d = err.set_index("id").join(leg, how="inner")
+        if not {"glyph_new", "glyph_orig"} <= set(d.columns):
+            continue
+        d = d.dropna(subset=["glyph_new", "glyph_orig"])
+        new_ok = d.glyph_new.astype(bool).to_numpy()
+        both_ok = new_ok & d.glyph_orig.astype(bool).to_numpy()
+        r = {"system": system, "display_name": name(system), "n": len(d),
+             "legible_new": new_ok.mean(), "legible_orig": d.glyph_orig.astype(bool).mean()}
+        r["legible_new_lo"], r["legible_new_hi"] = wilson(int(new_ok.sum()), len(d))
+        for metric, col in (("faithful", "exact_match"), ("repair", "repaired_to_original")):
+            v = d[col].to_numpy(bool)
+            k1, n1 = int(v[new_ok].sum()), int(new_ok.sum())
+            k0, n0 = int(v[~new_ok].sum()), int((~new_ok).sum())
+            r[f"{metric}_if_legible"] = k1 / n1 if n1 else np.nan
+            r[f"{metric}_if_legible_lo"], r[f"{metric}_if_legible_hi"] = wilson(k1, n1)
+            r[f"{metric}_if_illegible"] = k0 / n0 if n0 else np.nan
+            r[f"{metric}_fisher_p"] = fisher_exact([[k1, n1 - k1], [k0, n0 - k0]])[1] if n1 and n0 else np.nan
+            kb, nb = int(v[both_ok].sum()), int(both_ok.sum())
+            r[f"{metric}_if_both_legible"] = kb / nb if nb else np.nan
+        # share of all repairs that happen on items whose inserted glyph the system can read
+        rep = d.repaired_to_original.to_numpy(bool)
+        r["share_of_repairs_on_legible"] = (rep & new_ok).sum() / rep.sum() if rep.sum() else np.nan
+        rows.append(r)
+    out = pd.DataFrame(rows)
+    for m in ("faithful", "repair"):
+        out[f"{m}_fisher_p_holm"] = holm(out[f"{m}_fisher_p"].fillna(1.0))
+    return out
+
+
 def prompt_clean_cost(rates: pd.DataFrame) -> pd.DataFrame:
     base = rates[rates.variant == DEFAULT].set_index("system")
     v = rates[rates.variant != DEFAULT].copy()
@@ -497,6 +634,29 @@ def figures(rates, lex, tax):
     plt.close(fig)
 
 
+def control_figure(ctrl: pd.DataFrame):
+    import matplotlib.pyplot as plt
+    from plotting import apply_style, style_ax, save_fig, BLUE, AQUA, YELLOW, ORANGE
+
+    apply_style()
+    d = ctrl.sort_values("acc_error", ascending=False)
+    x = np.arange(len(d))
+    conds = [("clean", BLUE, "Clean"), ("self", AQUA, "Self splice"),
+             ("identity", YELLOW, "Identity splice"), ("error", ORANGE, "Corrupted (faithful)")]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    for ax, prefix, ylab in [(axes[0], "acc_", "Word read correctly (%)"),
+                             (axes[1], "untouched_err_", "Error at an untouched letter (%)")]:
+        for i, (cond, col, lab) in enumerate(conds):
+            ax.bar(x + (i - 1.5) * 0.2, d[prefix + cond] * 100, width=0.2, color=col, label=lab)
+        ax.set_xticks(x)
+        ax.set_xticklabels(d.display_name, rotation=40, ha="right", fontsize=8)
+        ax.set_ylabel(ylab)
+        style_ax(ax)
+    axes[0].legend(frameon=False, fontsize=8)
+    save_fig(fig, "rev_fig_splice_control", FIG)
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -529,11 +689,15 @@ def main():
         "splice_context_control": splice_context(preds),
         "lexical_chance_baseline": lexical_chance(preds),
         "prompt_clean_cost": prompt_clean_cost(rates),
+        "identity_control": identity_control(preds),
+        "legibility_control": legibility_control(preds),
     }
     for k, df in outputs.items():
         if not df.empty:
             df.to_csv(OUT / f"{k}.csv", index=False)
     figures(rates, lex, tax)
+    if not outputs["identity_control"].empty:
+        control_figure(outputs["identity_control"])
 
     pd.set_option("display.width", 250, "display.max_columns", 40, "display.precision", 3)
     for k, df in outputs.items():

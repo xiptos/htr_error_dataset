@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handwriting transcription</title>
+<style>
+  :root { --ink:#1b1b1b; --muted:#6b6a66; --line:#dcdad3; --accent:#2a6fd6; --bg:#fbfaf7; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; margin-top:16px; }
+  #intro ol { padding-left: 20px; }
+  #intro li { margin: 6px 0; }
+  .stage { display:flex; align-items:center; justify-content:center; min-height:220px;
+           background:#fff; border:1px solid var(--line); border-radius:10px; margin-top:16px; padding:24px; }
+  .stage img { max-width:100%; height:auto; min-height:120px; max-height:220px; image-rendering:auto; }
+  .row { display:flex; gap:12px; align-items:center; margin-top:16px; flex-wrap:wrap; }
+  input[type=text] { font: 28px/1.2 ui-monospace, Menlo, Consolas, monospace; padding:10px 12px; width: 100%;
+           border:1px solid #b9b7ae; border-radius:8px; letter-spacing: 0.04em; }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { font: inherit; padding: 9px 16px; border-radius: 8px; border:1px solid #b9b7ae; background:#fff; cursor:pointer; }
+  button.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  label.check { display:flex; gap:8px; align-items:center; color: var(--muted); font-size:15px; }
+  .bar { height:6px; background:#ecebe5; border-radius:3px; overflow:hidden; margin-top:8px; }
+  .bar > div { height:100%; background: var(--accent); width:0; transition: width .2s; }
+  .spacer { flex: 1; }
+  kbd { font: 12px ui-monospace, Menlo, monospace; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:1px 5px; background:#fff; }
+  .hidden { display:none; }
+  #done p { margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Handwriting transcription</h1>
+  <div class="muted">Annotator: <strong id="annotator"></strong> · <span id="count"></span></div>
+  <div class="bar"><div id="progress"></div></div>
+
+  <section id="intro" class="panel">
+    <p>You will see <strong id="n-items"></strong> short handwritten words, one at a time.</p>
+    <ol>
+      <li><strong>Type exactly the letters you see</strong>, in order, even if the result is not a real word.
+          Do not correct spelling, and do not guess what the writer meant.</li>
+      <li>Keep upper and lower case as written. Ignore punctuation.</li>
+      <li>If one letter cannot be read at all, type <kbd>?</kbd> in its place. If the whole image is unreadable,
+          tick <em>Unreadable</em>.</li>
+      <li>Press <kbd>Enter</kbd> to save and go to the next image. Use <em>Back</em> to change an earlier answer.</li>
+      <li>Your answers are saved in this browser as you go: you can close the page and continue later
+          on the same computer and browser. When you have finished, press <em>Export</em> and send the
+          downloaded file back.</li>
+    </ol>
+    <p class="muted">Please work at your normal reading pace; there is no time limit. Taking breaks is fine.</p>
+    <div class="row"><button class="primary" id="start">Start</button></div>
+  </section>
+
+  <section id="task" class="hidden">
+    <div class="stage"><img id="img" alt="handwritten word"></div>
+    <div class="row">
+      <input type="text" id="answer" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+             aria-label="Transcription">
+    </div>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="unreadable"> Unreadable</label>
+      <span class="spacer"></span>
+      <button id="back">Back</button>
+      <button class="primary" id="next">Save &amp; next</button>
+    </div>
+    <div class="row muted">
+      <span class="spacer"></span>
+      <button id="export-mid">Export answers so far</button>
+    </div>
+  </section>
+
+  <section id="done" class="panel hidden">
+    <p><strong>All images are done. Thank you!</strong></p>
+    <p>Press <em>Export</em> to download your answers, then send the file back.</p>
+    <div class="row">
+      <button class="primary" id="export">Export</button>
+      <button id="review">Review answers</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const PACKAGE = /*PACKAGE_JSON*/null;
+const KEY = "htr-annotation:" + PACKAGE.package_id;
+const items = PACKAGE.items;               // [{token, file}]
+let state = JSON.parse(localStorage.getItem(KEY) || "null") || { answers: {}, pos: 0, started: null };
+
+const $ = (id) => document.getElementById(id);
+$("annotator").textContent = PACKAGE.annotator;
+$("n-items").textContent = items.length;
+
+function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+
+function answeredCount() { return Object.keys(state.answers).length; }
+
+function updateProgress() {
+  const n = answeredCount();
+  $("count").textContent = `${n} of ${items.length} done`;
+  $("progress").style.width = (100 * n / items.length) + "%";
+}
+
+function show(pos) {
+  state.pos = Math.max(0, Math.min(pos, items.length));
+  save();
+  updateProgress();
+  if (state.pos >= items.length) {
+    $("task").classList.add("hidden");
+    $("done").classList.remove("hidden");
+    return;
+  }
+  $("done").classList.add("hidden");
+  $("task").classList.remove("hidden");
+  const it = items[state.pos];
+  $("img").src = "images/" + it.file;
+  const prev = state.answers[it.token];
+  $("answer").value = prev ? prev.text : "";
+  $("unreadable").checked = prev ? prev.unreadable : false;
+  $("back").disabled = state.pos === 0;
+  $("answer").focus();
+  it.shownAt = performance.now();
+}
+
+function record() {
+  const it = items[state.pos];
+  const text = $("answer").value.trim();
+  const unreadable = $("unreadable").checked;
+  if (!text && !unreadable) { $("answer").focus(); return false; }
+  const prev = state.answers[it.token];
+  state.answers[it.token] = {
+    text, unreadable,
+    ms: Math.round(performance.now() - (it.shownAt || performance.now())) + (prev ? prev.ms : 0),
+    edits: prev ? prev.edits + 1 : 0,
+    at: new Date().toISOString(),
+  };
+  return true;
+}
+
+function csvCell(v) {
+  const s = String(v ?? "");
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function exportCsv() {
+  const rows = [["package_id", "annotator", "position", "token", "text", "unreadable", "ms", "edits", "saved_at"]];
+  items.forEach((it, i) => {
+    const a = state.answers[it.token];
+    if (a) rows.push([PACKAGE.package_id, PACKAGE.annotator, i, it.token, a.text, a.unreadable ? 1 : 0, a.ms, a.edits, a.at]);
+  });
+  const blob = new Blob([rows.map(r => r.map(csvCell).join(",")).join("\n") + "\n"], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `annotations_${PACKAGE.annotator}_${PACKAGE.package_id}.csv`;
+  a.click();
+}
+
+$("start").onclick = () => {
+  if (!state.started) { state.started = new Date().toISOString(); }
+  $("intro").classList.add("hidden");
+  show(state.pos);
+};
+$("next").onclick = () => { if (record()) show(state.pos + 1); };
+$("back").onclick = () => show(state.pos - 1);
+$("answer").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); if (record()) show(state.pos + 1); }
+});
+$("unreadable").addEventListener("change", () => $("answer").focus());
+$("export").onclick = exportCsv;
+$("export-mid").onclick = exportCsv;
+$("review").onclick = () => show(0);
+
+updateProgress();
+if (state.started) { $("start").textContent = "Continue"; }
+</script>
+</body>
+</html>

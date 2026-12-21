@@ -465,6 +465,40 @@ def pick_replacement(
     return None
 
 
+def splice_glyph(
+    word_t_img: Image.Image, box: tuple[int, int, int, int], glyph: Image.Image
+) -> Image.Image:
+    """Replace the letter slot `box` of a word image with `glyph`.
+
+    The word is rebuilt as [unchanged left part] + [new slot, sized to the
+    glyph's own natural size, rescaled by a factor clamped to [0.6, 1.6]] +
+    [unchanged right part]. Shared by the corruption step and by the control
+    images in generate_controls.py, so every splice uses the same geometry.
+    """
+    x0, y0, x1, y1 = box
+    box_w, box_h = x1 - x0, y1 - y0
+    glyph_w, glyph_h = glyph.size
+    scale = max(0.6, min(box_h / glyph_h, 1.6))
+    new_w, new_h = max(1, round(glyph_w * scale)), max(1, round(glyph_h * scale))
+    glyph_resized = glyph.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    height = word_t_img.height
+    margin = max(2, round(0.05 * box_w))
+    slot_w = new_w + 2 * margin
+    left_part = word_t_img.crop((0, 0, x0, height))
+    right_part = word_t_img.crop((x1, 0, word_t_img.width, height))
+    slot = Image.new(word_t_img.mode, (slot_w, height), 255)
+    slot.paste(glyph_resized, (margin, y1 - new_h))  # bottom-aligned (baseline approximation)
+
+    spliced = Image.new(
+        word_t_img.mode, (left_part.width + slot_w + right_part.width, height), 255
+    )
+    spliced.paste(left_part, (0, 0))
+    spliced.paste(slot, (left_part.width, 0))
+    spliced.paste(right_part, (left_part.width + slot_w, 0))
+    return spliced
+
+
 def corrupt_word_image(
     word_t_img: Image.Image,
     letters: list[tuple[str, tuple[int, int, int, int]]],
@@ -492,25 +526,7 @@ def corrupt_word_image(
     new_letter_lower, glyph = picked
     new_char = new_letter_lower.upper() if orig_char.isupper() else new_letter_lower
 
-    glyph_w, glyph_h = glyph.size
-    scale = max(0.6, min(box_h / glyph_h, 1.6))
-    new_w, new_h = max(1, round(glyph_w * scale)), max(1, round(glyph_h * scale))
-    glyph_resized = glyph.resize((new_w, new_h), Image.Resampling.LANCZOS)
-
-    height = word_t_img.height
-    margin = max(2, round(0.05 * box_w))
-    slot_w = new_w + 2 * margin
-    left_part = word_t_img.crop((0, 0, x0, height))
-    right_part = word_t_img.crop((x1, 0, word_t_img.width, height))
-    slot = Image.new(word_t_img.mode, (slot_w, height), 255)
-    slot.paste(glyph_resized, (margin, y1 - new_h))  # bottom-aligned (baseline approximation)
-
-    corrupted = Image.new(
-        word_t_img.mode, (left_part.width + slot_w + right_part.width, height), 255
-    )
-    corrupted.paste(left_part, (0, 0))
-    corrupted.paste(slot, (left_part.width, 0))
-    corrupted.paste(right_part, (left_part.width + slot_w, 0))
+    corrupted = splice_glyph(word_t_img, (x0, y0, x1, y1), glyph)
 
     error_word = clean_word[:idx] + new_char + clean_word[idx + 1 :]
     return corrupted, error_word, idx, orig_char, new_char

@@ -93,6 +93,14 @@ results.ipynb              aggregate predictions into metrics & figures -> resul
 plotting.py                  shared figure style, used by both notebooks
 textmetrics.py                 shared edit-distance / normalization / dictionary helpers
 checksums.py                     write/verify per-image checksums against reference/
+generate_controls.py               splicing-artefact control images -> dataset/controls/
+run_controls.sh                      build the controls and evaluate every system on them
+revision_stats.py                      CIs, significance tests and controls -> results/revision/
+extract_glyphs.py, run_glyphs.sh         visual-legibility control (single glyphs) -> dataset/glyphs/
+crnn.py                                    CRNN-CTC baseline trained on IAM -> results/crnn/
+make_annotation_packages.py                 blind human-transcription packages -> results/annotation/
+annotation_template.html                     offline annotation page used by those packages
+score_annotations.py                          score returned human transcriptions -> results/revision/
 
 reference/       metadata.csv + per-image checksums of the reference dataset
 
@@ -229,6 +237,51 @@ condition)` pairs are skipped.
 | `--seed` | `42` | Random seed for the `--n` sample |
 | `--prompt-variant` | each system's own prompt | `diplomatic`, `symbol_game`, or `all` (defined in `PROMPT_VARIANTS` in `systems.py`); only applies to prompt-driven VLMs, other systems are skipped |
 | `--dataset-dir` | `dataset` | Directory containing `metadata.csv` |
+| `--conditions` | `clean,error` | Images to transcribe: any of `clean`, `error`, `identity`, `self` |
+| `--results-dir` | `results/predictions` | Where the prediction CSVs are written |
+
+#### Splicing-artefact controls
+
+The corrupted image differs from the clean one in two ways: the letter
+identity changes, and the word is rebuilt around a spliced glyph. To
+separate the two, `generate_controls.py` writes two control images per pair
+to `dataset/controls/`, spliced at the same position with the same geometry
+but without changing the word (ground truth: the original word):
+
+- **identity** -- the letter is replaced by a *different handwritten
+  instance of the same letter* by the same writer, picked with the same
+  preferences as the corruption (matching case, then compatible height);
+- **self** -- the letter's own glyph is cut out and spliced back, which
+  isolates the slot rebuild (the added margins).
+
+The glyph banks are not saved, so the script replays `generate_dataset.py`
+with the same seed and refuses to write anything unless every replayed
+clean and corrupted image is pixel-identical to the reference dataset. Then:
+
+```bash
+./run_controls.sh   # generate_controls.py + evaluate.py --conditions identity,self
+python revision_stats.py
+```
+
+#### Human validation
+
+```bash
+python make_annotation_packages.py --annotators A1,A2,A3
+```
+
+writes one folder and zip per annotator to `results/annotation/packages/`: an
+offline `index.html` page and the images (all corrupted crops plus 200 clean
+fillers, renamed to random tokens, in a different order per annotator). The
+annotator opens the page in a browser, types exactly what is written, and
+returns the CSV from its Export button. Put the returned files in
+`results/annotation/returned/` and run `python score_annotations.py`
+(per-annotator rates, Fleiss' kappa, majority readings, and model metrics on
+the human-validated items, in `results/revision/human_*.csv`). Keep
+`results/annotation/key.csv`: it is the only link from tokens to items.
+
+Predictions go to `results/predictions_controls/`; `revision_stats.py`
+compares clean, self, identity and corrupted images per system in
+`results/revision/identity_control.csv`.
 
 The systems evaluated are registered in `systems.py`:
 

@@ -46,7 +46,7 @@ def run_tesseract(spec: SystemSpec, items: Iterable[tuple[str, str]]) -> Iterato
     for item_id, image_path in items:
         t0 = time.time()
         img = Image.open(image_path)
-        text = pytesseract.image_to_string(img, lang=spec.model_ref, config="--psm 8").strip()
+        text = pytesseract.image_to_string(img, lang=spec.model_ref, config=f"--psm {spec.tesseract_psm}").strip()
         yield Prediction(item_id, text, time.time() - t0)
 
 
@@ -121,7 +121,34 @@ def run_mlx_vlm(spec: SystemSpec, items: Iterable[tuple[str, str]]) -> Iterator[
             yield Prediction(item_id, result.text.strip(), time.time() - t0)
 
 
+def run_crnn(spec: SystemSpec, items: Iterable[tuple[str, str]]) -> Iterator[Prediction]:
+    import torch
+    from PIL import Image
+    import crnn
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    model, ck = crnn.load_for_inference(spec.model_ref, device)
+    charset = ck["charset"]
+    lex = None
+    if spec.decoder in ("lexicon", "lexicon_lm"):
+        words, unigram = crnn.build_lexicon(ck)
+        lex = crnn.LexiconDecoder(charset, words, unigram if spec.decoder == "lexicon_lm" else None)
+    elif spec.decoder != "greedy":
+        raise ValueError(f"unknown crnn decoder {spec.decoder!r}")
+
+    for item_id, image_path in items:
+        t0 = time.time()
+        x = crnn.prepare_image(Image.open(image_path)).unsqueeze(0).to(device)
+        with torch.no_grad():
+            lp = model(x)[0].float().cpu()
+        text = crnn.greedy_decode(lp, charset)
+        if lex is not None:
+            text = lex.decode(lp, text)
+        yield Prediction(item_id, text, time.time() - t0)
+
+
 BACKEND_RUNNERS = {
+    "crnn": run_crnn,
     "tesseract": run_tesseract,
     "kraken": run_kraken,
     "mlx_vlm": run_mlx_vlm,

@@ -259,8 +259,8 @@ class LexiconDecoder:
 
     The likelihood is the CTC forward probability. Each lowercase entry is also
     scored Capitalised and in UPPER CASE, and the best of the three is kept, so
-    that a capitalised word is not penalised. Candidates are restricted to
-    lengths within +-2 of the greedy reading for speed.
+    that a capitalised word is not penalised. For speed, candidates are restricted
+    to lengths within +-2 of the greedy reading, widened to at least 1-6 letters.
     """
 
     def __init__(self, charset, words: list[str], unigram: dict[str, float] | None):
@@ -291,7 +291,9 @@ class LexiconDecoder:
         T = lp.shape[0]
         g = len(greedy) if greedy else 3
         best_score, best_word = -math.inf, ""
-        for L in range(max(1, g - 2), g + 3):
+        # +-2 around the greedy length, but always at least 1-6 letters, so that a
+        # collapsed greedy reading (e.g. a single letter) cannot exclude the answer
+        for L in sorted(set(range(1, 7)) | set(range(max(1, g - 2), g + 3))):
             if L > T:
                 continue
             forms, words, targets, prior = self._encoded(L)

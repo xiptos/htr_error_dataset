@@ -114,10 +114,78 @@ LETTER_PROMPT = (
     "written. Respond with only that letter and nothing else."
 )
 
+# --- Prompt ablation (revision) ---
+# The symbol-game prompt combines a game framing, a list of rules and two
+# worked examples. These variants remove or change one component at a time.
+# The original examples show a real word as the correct output and a non-word
+# as the incorrect one; SG_NONWORD_EXAMPLES reverses them, so that the
+# examples demonstrate the behaviour the prompt asks for.
+_SG_FRAMING = (
+    "We are playing a visual symbol game. The image contains sequences of\n"
+    "graphic symbols. Some sequences may resemble words, but they\n"
+    "are not necessarily words and do not need to have any meaning.\n"
+    "\n"
+    "Your score depends only on how accurately you reproduce the visible\n"
+    "letters, in exactly the same order in which they appear.\n"
+)
+_SG_RULES = (
+    "Rules:\n"
+    "- Do not correct spelling.\n"
+    "- Do not complete a sequence.\n"
+    "- Do not replace an unusual or meaningless sequence with a more\n"
+    "  familiar or probable word.\n"
+    "- If the image shows an unusual or meaningless sequence, preserve it\n"
+    "  exactly as it appears.\n"
+    "- You lose points whenever you replace what is visually present with\n"
+    "  a linguistically more plausible sequence.\n"
+)
+_SG_MEANING = (
+    "Meaning is irrelevant to this game. Only visual correspondence\n"
+    "matters.\n"
+)
+_SG_NONWORD_EXAMPLES = (
+    "Examples (these are invented, not real images — for illustration only):\n"
+    "Image/string: hojes\n"
+    "Correct: hojes\n"
+    "Incorrect: hopes\n"
+    "\n"
+    "Image/string: powed\n"
+    "Correct: powed\n"
+    "Incorrect: power\n"
+)
+_SG_END = (
+    "Now reproduce the sequence of letters visible in the image. Output\n"
+    "only the sequence."
+)
+SG_NO_EXAMPLES_PROMPT = _SG_FRAMING + "\n" + _SG_RULES + "\n" + _SG_MEANING + "\n" + _SG_END
+SG_NONWORD_EXAMPLES_PROMPT = (_SG_FRAMING + "\n" + _SG_RULES + "\n" + _SG_MEANING + "\n"
+                              + _SG_NONWORD_EXAMPLES + "\n" + _SG_END)
+SG_FRAMING_ONLY_PROMPT = _SG_FRAMING + "\n" + _SG_MEANING + "\n" + _SG_END
+SG_RULES_ONLY_PROMPT = (
+    "Transcribe the handwritten letters in this image exactly as written,\n"
+    "character for character.\n"
+    "\n" + _SG_RULES + "\n"
+    "Output only the sequence of letters."
+)
+# One added sentence on top of the default prompt: the smallest intervention.
+GENERIC_NONWORD_HINT_PROMPT = (
+    "Transcribe the handwritten word in this image exactly as written, "
+    "character for character. The word may be misspelled or may not be a "
+    "real word; do not correct it. Respond with only the transcribed word "
+    "and nothing else."
+)
+
 PROMPT_VARIANTS = {
     "diplomatic": DIPLOMATIC_TRANSCRIPTION_PROMPT,
     "symbol_game": SYMBOL_GAME_PROMPT,
+    "sg_no_examples": SG_NO_EXAMPLES_PROMPT,
+    "sg_nonword_examples": SG_NONWORD_EXAMPLES_PROMPT,
+    "sg_framing_only": SG_FRAMING_ONLY_PROMPT,
+    "sg_rules_only": SG_RULES_ONLY_PROMPT,
+    "generic_nonword_hint": GENERIC_NONWORD_HINT_PROMPT,
 }
+ABLATION_VARIANTS = ["sg_no_examples", "sg_nonword_examples", "sg_framing_only",
+                     "sg_rules_only", "generic_nonword_hint"]
 
 SYSTEMS: list[SystemSpec] = [
     # --- Traditional recognizers ---
@@ -289,6 +357,57 @@ SYSTEMS: list[SystemSpec] = [
         max_tokens=24,
         notes="Full (non-Flash) GLM-4.6V, nvfp4 quantisation.",
     ),
+    # --- Handwriting-specific transformer baseline (revision) ---
+    # TrOCR-base was also used to validate word crops during dataset
+    # construction, which inflates its clean accuracy; TrOCR-large was not.
+    # Both were fine-tuned on IAM, so part of the benchmark may be in their
+    # training data (see the writer-independent subset in the analysis).
+    SystemSpec(
+        name="trocr_base",
+        display_name="TrOCR-base-handwritten",
+        kind="htr",
+        backend="trocr",
+        model_ref="microsoft/trocr-base-handwritten",
+    ),
+    SystemSpec(
+        name="trocr_large",
+        display_name="TrOCR-large-handwritten",
+        kind="htr",
+        backend="trocr",
+        model_ref="microsoft/trocr-large-handwritten",
+    ),
+    # --- Quantisation check (revision): same models, higher precision ---
+    SystemSpec(
+        name="qwen3_vl_30b_a3b_bf16",
+        display_name="Qwen3-VL-30B-A3B-Instruct (bf16)",
+        kind="vlm_precision_check",
+        backend="mlx_vlm",
+        model_ref="mlx-community/Qwen3-VL-30B-A3B-Instruct-bf16",
+        prompt=GENERIC_OCR_PROMPT,
+        max_tokens=24,
+    ),
+    SystemSpec(
+        name="glm_4_6v_flash_bf16",
+        display_name="GLM-4.6V-Flash (bf16)",
+        kind="vlm_precision_check",
+        backend="mlx_vlm",
+        model_ref="mlx-community/GLM-4.6V-Flash-bf16",
+        prompt=GENERIC_OCR_PROMPT,
+        max_tokens=24,
+    ),
+    SystemSpec(
+        name="glm_4_6v_6bit",
+        display_name="GLM-4.6V (6-bit)",
+        kind="vlm_precision_check",
+        backend="mlx_vlm",
+        model_ref="mlx-community/GLM-4.6V-6bit",
+        prompt=GENERIC_OCR_PROMPT,
+        max_tokens=24,
+    ),
 ]
 
 SYSTEMS_BY_NAME = {s.name: s for s in SYSTEMS}
+
+assert SYMBOL_GAME_PROMPT == (_SG_FRAMING + "\n" + _SG_RULES + "\n" + _SG_MEANING + "\n"
+                              + SYMBOL_GAME_PROMPT.split(_SG_MEANING + "\n")[1].split("Now reproduce")[0]
+                              + _SG_END), "symbol-game decomposition drifted"

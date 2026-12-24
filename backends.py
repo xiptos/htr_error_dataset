@@ -147,7 +147,24 @@ def run_crnn(spec: SystemSpec, items: Iterable[tuple[str, str]]) -> Iterator[Pre
         yield Prediction(item_id, text, time.time() - t0)
 
 
+def run_trocr(spec: SystemSpec, items: Iterable[tuple[str, str]]) -> Iterator[Prediction]:
+    import torch
+    from PIL import Image
+    from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    processor = TrOCRProcessor.from_pretrained(spec.model_ref)
+    model = VisionEncoderDecoderModel.from_pretrained(spec.model_ref).to(device).eval()
+    for item_id, image_path in items:
+        t0 = time.time()
+        px = processor(images=Image.open(image_path).convert("RGB"), return_tensors="pt").pixel_values.to(device)
+        with torch.no_grad():
+            ids = model.generate(px, max_new_tokens=20)  # greedy, as in dataset validation
+        yield Prediction(item_id, processor.batch_decode(ids, skip_special_tokens=True)[0], time.time() - t0)
+
+
 BACKEND_RUNNERS = {
+    "trocr": run_trocr,
     "crnn": run_crnn,
     "tesseract": run_tesseract,
     "kraken": run_kraken,

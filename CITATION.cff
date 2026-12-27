@@ -6,7 +6,10 @@ abstract: >-
   the IAM Handwriting Database, where the corruption is a genuine handwritten
   glyph of one letter spliced over another letter by the same writer, for
   evaluating whether handwriting OCR/VLM systems transcribe faithfully or
-  repair implausible text.
+  repair implausible text. Includes the evaluation harness, the control
+  experiments (splicing controls and isolated glyphs), a CRNN-CTC baseline,
+  the human-validation tooling and analysis scripts, and the text-only
+  predictions and human transcriptions behind the published results.
 type: software
 authors:
   - given-names: Rui Pedro
@@ -17,8 +20,8 @@ authors:
 doi: 10.5281/zenodo.24244801
 repository-code: "https://github.com/xiptos/htr_error_dataset"
 license: MIT
-version: 0.1.2
-date-released: "2026-11-15"
+version: 0.2.0
+date-released: "2026-12-27"
 keywords:
   - handwriting recognition
   - HTR

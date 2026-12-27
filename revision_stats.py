@@ -132,6 +132,10 @@ def load() -> pd.DataFrame:
         preds[col] = preds[col].astype(str).str.lower().eq("true")
     preds["pred_norm"] = preds["pred_norm"].astype(str)
     preds["kind"] = preds["system"].map(lambda s: SYSTEMS_BY_NAME[s].kind)
+    # Higher-precision re-runs of quantised models are a separate check
+    # (quick_score2.py), not systems under comparison: keep them out of every
+    # test family and pooled model.
+    preds = preds[preds["kind"] != "vlm_precision_check"].copy()
     words = load_english_wordset()
     preds["pred_is_word"] = preds["pred_norm"].isin(words)
     preds["error_is_word"] = preds["error_word"].str.lower().isin(words)

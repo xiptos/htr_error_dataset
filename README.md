@@ -101,8 +101,10 @@ crnn.py                                    CRNN-CTC baseline trained on IAM -> r
 make_annotation_packages.py                 blind human-transcription packages -> results/annotation/
 annotation_template.html                     offline annotation page used by those packages
 score_annotations.py                          score returned human transcriptions -> results/revision/
+make_release.py                                text-only predictions and human readings -> release/
 
 reference/       metadata.csv + per-image checksums of the reference dataset
+release/         released predictions and human validation (text only; see release/README.md)
 
 pyproject.toml   project metadata, dependencies and the optional extras
 uv.lock          pinned dependency versions, used by `uv sync`
